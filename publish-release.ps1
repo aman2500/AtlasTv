@@ -33,6 +33,13 @@ if (-not $Version) {
 }
 $tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
 
+# 2b. Run mandatory secret hygiene audit before building any public release
+if (Test-Path ".\scripts\check-secrets.ps1") {
+    Write-Host "Running secret hygiene audit..." -ForegroundColor Cyan
+    & .\scripts\check-secrets.ps1
+    if ($LASTEXITCODE -ne 0) { throw "Secret hygiene audit failed. Fix findings before publishing." }
+}
+
 Write-Host "Building CLEAN PUBLIC APK for $Repo ($tag) — personal TMDB token excluded..." -ForegroundColor Cyan
 $tasks = if ($SkipTests) { @("assembleDebug", "-PpublicRelease=true", "--no-daemon") } else { @("testDebugUnitTest", "assembleDebug", "-PpublicRelease=true", "--no-daemon") }
 & .\gradlew.bat @tasks

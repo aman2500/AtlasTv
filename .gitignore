@@ -1,5 +1,6 @@
 local.properties
 tv-target.local.json
+.secret-denylist.local
 showcase/
 release-out/
 .gradle/
