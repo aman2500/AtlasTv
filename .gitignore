@@ -1,0 +1,12 @@
+local.properties
+tv-target.local.json
+showcase/
+release-out/
+.gradle/
+.kotlin/
+build/
+app/build/
+.idea/
+*.iml
+*.jks
+*.keystore
