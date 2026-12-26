@@ -144,4 +144,28 @@ object PlaybackDiagnostics {
         kbps >= 1_000L -> String.format(Locale.US, "%.1f Mbps", kbps / 1000.0)
         else -> "$kbps kbps"
     }
+
+    /**
+     * Computes a smart delay before requesting a fresh stream link on playback error.
+     * - HTTP 401/403 (expired Stalker token): 0ms (refresh immediately).
+     * - Live TV encoder reboot / transient 404/410/502/503/504 or HLS PlaylistStuckException:
+     *   progressive backoff (1.5s -> 3.5s -> 5.5s) so we don't burn all retries in 3s while
+     *   the upstream broadcaster's transcoder is restarting.
+     */
+    fun retryBackoffMs(
+        isLive: Boolean,
+        httpStatus: Int?,
+        causeName: String?,
+        retryIndex: Int
+    ): Long {
+        if (httpStatus == 401 || httpStatus == 403) return 0L
+        val isEncoderRestart = httpStatus in setOf(404, 410, 502, 503, 504) ||
+            (causeName?.contains("PlaylistStuck", ignoreCase = true) == true)
+        if (!isLive || !isEncoderRestart) return 0L
+        return when (retryIndex.coerceAtLeast(0)) {
+            0 -> 1_500L
+            1 -> 3_500L
+            else -> 5_500L
+        }
+    }
 }

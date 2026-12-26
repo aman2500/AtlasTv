@@ -83,4 +83,17 @@ class PlaybackDiagnosticsTest {
         assertEquals(false, PlayerFactory.isNonRetryableHttpStatus(502))
         assertEquals(false, PlayerFactory.isNonRetryableHttpStatus(503))
     }
+
+    @Test
+    fun retryBackoffMsDelaysLiveEncoderRebootsButRefreshes403Immediately() {
+        // Expired token (401/403) -> immediate refresh
+        assertEquals(0L, PlaybackDiagnostics.retryBackoffMs(isLive = true, httpStatus = 403, causeName = null, retryIndex = 0))
+        assertEquals(0L, PlaybackDiagnostics.retryBackoffMs(isLive = false, httpStatus = 401, causeName = null, retryIndex = 0))
+        // Live TV encoder reboot (404 / PlaylistStuckException) -> 1.5s -> 3.5s -> 5.5s
+        assertEquals(1_500L, PlaybackDiagnostics.retryBackoffMs(isLive = true, httpStatus = 404, causeName = null, retryIndex = 0))
+        assertEquals(3_500L, PlaybackDiagnostics.retryBackoffMs(isLive = true, httpStatus = 404, causeName = null, retryIndex = 1))
+        assertEquals(5_500L, PlaybackDiagnostics.retryBackoffMs(isLive = true, httpStatus = null, causeName = "PlaylistStuckException", retryIndex = 2))
+        // VOD 404 -> no live encoder backoff
+        assertEquals(0L, PlaybackDiagnostics.retryBackoffMs(isLive = false, httpStatus = 404, causeName = null, retryIndex = 0))
+    }
 }

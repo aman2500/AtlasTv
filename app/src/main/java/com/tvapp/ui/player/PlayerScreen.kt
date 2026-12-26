@@ -45,6 +45,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -93,7 +94,9 @@ import com.tvapp.ui.components.TvSecondaryButton
 import com.tvapp.ui.state.PlaybackState
 import com.tvapp.ui.state.PlayerUiMode
 import com.tvapp.ui.theme.TvColors
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.io.IOException
 import kotlin.math.abs
@@ -144,6 +147,8 @@ fun PlayerScreen(
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val playerScope = rememberCoroutineScope()
+    var delayedRetryJob by remember { mutableStateOf<Job?>(null) }
 
     val latestRequest by rememberUpdatedState(request)
     val latestPlaybackState by rememberUpdatedState(playbackState)
@@ -242,6 +247,8 @@ fun PlayerScreen(
     var bufferedAheadDisplayMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(request.sessionKey) {
+        delayedRetryJob?.cancel()
+        delayedRetryJob = null
         positionMs = request.initialPositionMs
         durationMs = request.expectedDurationMs.coerceAtLeast(0L)
         isSeekable = !request.isLive
@@ -651,11 +658,33 @@ fun PlayerScreen(
                 val canMidStreamRetry = hasStartedPlayback &&
                     midStreamLinkRecoveryCount < PlaybackDiagnostics.MAX_MIDSTREAM_LINK_RECOVERIES
                 if (PlaybackState.shouldAutoRetry(attempt) || canMidStreamRetry) {
+                    val retryIdx = if (hasStartedPlayback) midStreamLinkRecoveryCount else attempt
                     if (hasStartedPlayback) midStreamLinkRecoveryCount++
                     isRecoveringStream = true
                     isBuffering = true
                     val nextAttempt = if (hasStartedPlayback) 0 else attempt + 1
-                    latestOnRetryFreshLink(nextAttempt, resumePos)
+                    val backoffMs = PlaybackDiagnostics.retryBackoffMs(
+                        isLive = req.isLive,
+                        httpStatus = httpStatus,
+                        causeName = error.cause?.javaClass?.simpleName,
+                        retryIndex = retryIdx
+                    )
+                    delayedRetryJob?.cancel()
+                    if (backoffMs > 0L) {
+                        val expectedSession = req.sessionKey
+                        PlaybackDiagnostics.log(
+                            "TvAppPlayer",
+                            "Live encoder backoff=${backoffMs}ms before retry type=${req.itemType} id=${req.itemId} nextAttempt=$nextAttempt midLinkRec=$midStreamLinkRecoveryCount"
+                        )
+                        delayedRetryJob = playerScope.launch {
+                            delay(backoffMs)
+                            if (latestRequest.sessionKey == expectedSession) {
+                                latestOnRetryFreshLink(nextAttempt, resumePos)
+                            }
+                        }
+                    } else {
+                        latestOnRetryFreshLink(nextAttempt, resumePos)
+                    }
                 } else {
                     isBuffering = false
                     isRecoveringStream = false
@@ -732,6 +761,8 @@ fun PlayerScreen(
         exoPlayer.addListener(listener)
         exoPlayer.addAnalyticsListener(analyticsListener)
         onDispose {
+            delayedRetryJob?.cancel()
+            delayedRetryJob = null
             val req = latestRequest
             PlaybackDiagnostics.log(
                 "TvAppPlayer",
