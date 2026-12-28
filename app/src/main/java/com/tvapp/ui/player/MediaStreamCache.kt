@@ -5,17 +5,22 @@ import android.net.Uri
 import android.os.StatFs
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.ParserException
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheKeyFactory
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.EOFException
 import java.io.File
 import java.util.Locale
 
@@ -235,6 +240,55 @@ object MediaStreamCache {
                 activeDataSource = null
             }
         }
+    }
+
+    /**
+     * Evicts a single media URI's cached chunks from SimpleCache (e.g. after a corrupted/truncated
+     * chunk or ParserException) without wiping the rest of the 400 MB LRU cache.
+     */
+    fun evictUri(rawUri: String): Boolean {
+        val trimmed = rawUri.trim()
+        if (trimmed.isEmpty() || shouldBypassDiskCache(trimmed)) return false
+        val key = stableCacheKey(trimmed)
+        if (key.isBlank()) return false
+        val removed = synchronized(lock) {
+            val active = cache ?: return false
+            if (!active.keys.contains(key)) return false
+            runCatching {
+                active.removeResource(key)
+                true
+            }.getOrDefault(false)
+        }
+        if (removed) {
+            PlaybackDiagnostics.log("TvAppCache", "Evicted failed VOD cache entry key=${PlaybackDiagnostics.redactStreamUrl(key)}")
+        }
+        return removed
+    }
+
+    /**
+     * Returns true when a VOD playback error indicates a potentially corrupted, truncated, or
+     * stale cached resource that should be evicted before retrying.
+     */
+    fun shouldEvictOnPlaybackError(errorCode: Int, cause: Throwable?): Boolean {
+        if (errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+            errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+            errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+        ) {
+            return true
+        }
+        var cur = cause
+        while (cur != null) {
+            if (cur is ParserException || cur is EOFException || cur is Cache.CacheException) {
+                return true
+            }
+            if (cur is HttpDataSource.InvalidResponseCodeException &&
+                cur.responseCode in setOf(403, 404, 410, 416)
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
     }
 
     fun stats(context: Context): DiskCacheStats {

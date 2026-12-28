@@ -1563,7 +1563,16 @@ private fun TvAppRoot(
         }
     }
 
-    fun resolveAndPlay(req: PlaybackRequest, attempt: Int = 0, forceFreshAuth: Boolean = false) {
+    fun resolveAndPlay(
+        req: PlaybackRequest,
+        attempt: Int = 0,
+        forceFreshAuth: Boolean = false,
+        resolveDelayMs: Long = 0L
+    ) {
+        val hadActiveLiveStream = playbackState is PlaybackState.Ready &&
+            playbackState.activeRequest?.isLive == true &&
+            req.isLive &&
+            playbackState.activeRequest?.sessionKey != req.sessionKey
         lastPreviewStream.value = null
         handoffPreview = null
         resolveStreamJob?.cancel()
@@ -1629,43 +1638,73 @@ private fun TvAppRoot(
         resolveStreamJob = scope.launch {
             val startMs = System.currentTimeMillis()
             try {
-                if (releasedPreview && effectiveReq.itemType == "CHANNEL" && matchingInFlight == null) {
-                    delay(150L)
+                // Debounce rapid Up/Down zaps AND give 1-stream-per-MAC providers a clean
+                // socket-teardown gap when switching live channels.
+                val settleDelayMs = maxOf(
+                    resolveDelayMs,
+                    if (releasedPreview && effectiveReq.itemType == "CHANNEL" && matchingInFlight == null) 150L else 0L,
+                    if (hadActiveLiveStream) 250L else 0L
+                )
+                if (settleDelayMs > 0L) {
+                    delay(settleDelayMs)
                 }
                 if (forceFreshAuth || attempt > 0) {
                     runSuspendCatching { apiClient.sessionManager.ensureAuthenticated(forceRefresh = true) }
                 }
-                val reusedUrl = if (effectiveReq.itemType == "CHANNEL" && matchingInFlight != null) {
-                    runSuspendCatching { matchingInFlight.await() }.getOrNull()?.takeIf { it.isNotBlank() }
-                } else if (attempt == 0 && !forceFreshAuth && effectiveReq.itemType != "CHANNEL") {
-                    linkPreResolver.consume(effectiveReq.sessionKey)
-                } else null
-                val url = if (reusedUrl != null) {
-                    val label = if (effectiveReq.itemType == "CHANNEL") "in-flight preview link" else "pre-resolved link"
-                    PlaybackDiagnostics.log(
-                        "TvAppPlayer",
-                        "Reused $label type=${effectiveReq.itemType} id=${effectiveReq.itemId} in ${System.currentTimeMillis() - startMs}ms url=${PlaybackDiagnostics.redactStreamUrl(reusedUrl)}"
-                    )
-                    reusedUrl
-                } else when (effectiveReq.itemType) {
-                    "CHANNEL" -> apiClient.createItvLink(effectiveReq.cmd)
-                    "SERIES" -> apiClient.createSeriesLink(
-                        cmd = effectiveReq.cmd,
-                        episodeNumber = effectiveReq.episodeNumber,
-                        seriesId = effectiveReq.itemId,
-                        seasonId = effectiveReq.seasonId,
-                        episodeId = effectiveReq.episodeId
-                    )
-                    else -> apiClient.createVodLink(effectiveReq.cmd, movieId = effectiveReq.itemId)
+                var url: String? = null
+                var lastResolveErr: Exception? = null
+                for (resolveTry in 0..1) {
+                    try {
+                        val reusedUrl = if (resolveTry == 0 && effectiveReq.itemType == "CHANNEL" && matchingInFlight != null) {
+                            runSuspendCatching { matchingInFlight.await() }.getOrNull()?.takeIf { it.isNotBlank() }
+                        } else if (resolveTry == 0 && attempt == 0 && !forceFreshAuth && effectiveReq.itemType != "CHANNEL") {
+                            linkPreResolver.consume(effectiveReq.sessionKey)
+                        } else null
+
+                        url = if (reusedUrl != null) {
+                            val label = if (effectiveReq.itemType == "CHANNEL") "in-flight preview link" else "pre-resolved link"
+                            PlaybackDiagnostics.log(
+                                "TvAppPlayer",
+                                "Reused $label type=${effectiveReq.itemType} id=${effectiveReq.itemId} in ${System.currentTimeMillis() - startMs}ms url=${PlaybackDiagnostics.redactStreamUrl(reusedUrl)}"
+                            )
+                            reusedUrl
+                        } else when (effectiveReq.itemType) {
+                            "CHANNEL" -> apiClient.createItvLink(effectiveReq.cmd)
+                            "SERIES" -> apiClient.createSeriesLink(
+                                cmd = effectiveReq.cmd,
+                                episodeNumber = effectiveReq.episodeNumber,
+                                seriesId = effectiveReq.itemId,
+                                seasonId = effectiveReq.seasonId,
+                                episodeId = effectiveReq.episodeId
+                            )
+                            else -> apiClient.createVodLink(effectiveReq.cmd, movieId = effectiveReq.itemId)
+                        }
+                        if (reusedUrl == null) {
+                            PlaybackDiagnostics.log(
+                                "TvAppPlayer",
+                                "Resolved type=${effectiveReq.itemType} id=${effectiveReq.itemId} attempt=$attempt${if (resolveTry > 0) " resolveRetry=$resolveTry" else ""} in ${System.currentTimeMillis() - startMs}ms url=${PlaybackDiagnostics.redactStreamUrl(url.orEmpty())}"
+                            )
+                        }
+                        break
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Exception) {
+                        lastResolveErr = err
+                        if (resolveTry == 0 && PlaybackDiagnostics.isTransientResolveError(err)) {
+                            PlaybackDiagnostics.log(
+                                "TvAppPlayer",
+                                "Transient create_link error type=${effectiveReq.itemType} id=${effectiveReq.itemId} (${err.message}) — retrying in 1200ms with fresh handshake"
+                            )
+                            delay(1_200L)
+                            runSuspendCatching { apiClient.sessionManager.ensureAuthenticated(forceRefresh = true) }
+                        } else {
+                            throw err
+                        }
+                    }
                 }
-                if (reusedUrl == null) {
-                    PlaybackDiagnostics.log(
-                        "TvAppPlayer",
-                        "Resolved type=${effectiveReq.itemType} id=${effectiveReq.itemId} attempt=$attempt in ${System.currentTimeMillis() - startMs}ms url=${PlaybackDiagnostics.redactStreamUrl(url)}"
-                    )
-                }
+                val resolvedUrl = url ?: throw (lastResolveErr ?: IllegalStateException("Failed to create stream link"))
                 if (playbackState === resolving) {
-                    playbackState = PlaybackState.Ready(effectiveReq, url, attempt)
+                    playbackState = PlaybackState.Ready(effectiveReq, resolvedUrl, attempt)
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -2976,7 +3015,8 @@ private fun TvAppRoot(
                                 imageUrl = pin.imageUrl.ifBlank { ch?.logoUrl.orEmpty() },
                                 cmd = pin.cmd.ifBlank { ch?.cmd.orEmpty() },
                                 isLive = true
-                            )
+                            ),
+                            resolveDelayMs = 250L
                         )
                     },
                     onZapChannel = { delta ->
@@ -2992,7 +3032,8 @@ private fun TvAppRoot(
                                     imageUrl = next.logoUrl,
                                     cmd = next.cmd,
                                     isLive = true
-                                )
+                                ),
+                                resolveDelayMs = 350L
                             )
                         }
                     },

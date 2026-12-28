@@ -1,9 +1,12 @@
 package com.tvapp.ui.player
 
+import androidx.media3.common.PlaybackException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.EOFException
+import java.net.SocketTimeoutException
 
 class MediaStreamCacheTest {
 
@@ -50,5 +53,27 @@ class MediaStreamCacheTest {
         assertFalse(MediaStreamCache.shouldBypassDiskCache("http://cdn.example.com/hls/m3u8_v1/seg_042.m4s?token=abc"))
         assertFalse(MediaStreamCache.shouldBypassDiskCache("http://cdn.example.com:9078/vod/file_991.mp4?play_token=abc"))
         assertFalse(MediaStreamCache.shouldBypassDiskCache("http://cdn.example.com:9078/vod/file_991.mkv?play_token=abc"))
+    }
+
+    @Test
+    fun shouldEvictOnPlaybackErrorTargetsCorruptedOrStaleChunksOnly() {
+        assertTrue(
+            MediaStreamCache.shouldEvictOnPlaybackError(
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                null
+            )
+        )
+        assertTrue(
+            MediaStreamCache.shouldEvictOnPlaybackError(
+                PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                EOFException("Unexpected end of stream")
+            )
+        )
+        assertFalse(
+            MediaStreamCache.shouldEvictOnPlaybackError(
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+                SocketTimeoutException("Read timed out")
+            )
+        )
     }
 }

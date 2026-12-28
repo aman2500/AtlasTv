@@ -98,7 +98,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import java.io.EOFException
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 data class PlaybackRequest(
@@ -244,10 +246,14 @@ fun PlayerScreen(
     var continuousBufferingSinceWallMs by remember { mutableLongStateOf(0L) }
     var continuousBufferingMs by remember { mutableLongStateOf(0L) }
     var bufferedAheadDisplayMs by remember { mutableLongStateOf(0L) }
+    val useMinimalHeadersRef = remember { AtomicBoolean(false) }
+    var lastFailedLoadUri by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(request.sessionKey) {
         delayedRetryJob?.cancel()
         delayedRetryJob = null
+        useMinimalHeadersRef.set(false)
+        lastFailedLoadUri = null
         positionMs = request.initialPositionMs
         durationMs = request.expectedDurationMs.coerceAtLeast(0L)
         isSeekable = !request.isLive
@@ -296,8 +302,12 @@ fun PlayerScreen(
             PlayerFactory.create(
                 context = context,
                 httpClient = httpClient,
-                streamHeadersProvider = streamHeadersProvider,
-                useVodDiskCache = !request.isLive
+                streamHeadersProvider = {
+                    val full = streamHeadersProvider()
+                    if (useMinimalHeadersRef.get()) PlayerFactory.minimalStreamHeaders(full) else full
+                },
+                useVodDiskCache = !request.isLive,
+                isLive = request.isLive
             ).apply {
                 playWhenReady = true
                 ActivePlayerRegistry.registerFullscreen(this)
@@ -658,14 +668,31 @@ fun PlayerScreen(
                 }
                 PlaybackDiagnostics.log(
                     "TvAppPlayer",
-                    "PlayerError type=${req.itemType} id=${req.itemId} attempt=$attempt hasStarted=$hasStartedPlayback code=${error.errorCodeName} http=$httpStatus posMs=$curPosMs bufAheadMs=${bufAheadMs()} cause=${error.cause?.javaClass?.simpleName}:${error.cause?.message} msg=${error.message}"
+                    "PlayerError type=${req.itemType} id=${req.itemId} attempt=$attempt hasStarted=$hasStartedPlayback minimalHdr=${useMinimalHeadersRef.get()} code=${error.errorCodeName} http=$httpStatus posMs=$curPosMs bufAheadMs=${bufAheadMs()} cause=${error.cause?.javaClass?.simpleName}:${error.cause?.message} msg=${error.message}"
                 )
+                // Evict potentially corrupted/truncated VOD chunk from SimpleCache before retrying
+                if (!req.isLive && MediaStreamCache.shouldEvictOnPlaybackError(error.errorCode, error.cause)) {
+                    lastFailedLoadUri?.let { MediaStreamCache.evictUri(it) }
+                    latestPlaybackState.activeStreamUrl?.let { MediaStreamCache.evictUri(it) }
+                }
                 val resumePos = if (!req.isLive && hasStartedPlayback) curPosMs.takeIf { it > 0L } else null
                 val canMidStreamRetry = hasStartedPlayback &&
                     midStreamLinkRecoveryCount < PlaybackDiagnostics.MAX_MIDSTREAM_LINK_RECOVERIES
-                if (PlaybackState.shouldAutoRetry(attempt) || canMidStreamRetry) {
+                // Stubborn 400/403 after a fresh link with full Stalker headers -> try 1 final pass with User-Agent only
+                val canCleanHeaderFallback = !useMinimalHeadersRef.get() &&
+                    !hasStartedPlayback &&
+                    (httpStatus == 403 || httpStatus == 400) &&
+                    !PlaybackState.shouldAutoRetry(attempt)
+                if (PlaybackState.shouldAutoRetry(attempt) || canMidStreamRetry || canCleanHeaderFallback) {
                     val retryIdx = if (hasStartedPlayback) midStreamLinkRecoveryCount else attempt
                     if (hasStartedPlayback) midStreamLinkRecoveryCount++
+                    if (canCleanHeaderFallback) {
+                        useMinimalHeadersRef.set(true)
+                        PlaybackDiagnostics.log(
+                            "TvAppPlayer",
+                            "Fallback to minimal User-Agent-only headers after HTTP $httpStatus type=${req.itemType} id=${req.itemId}"
+                        )
+                    }
                     isRecoveringStream = true
                     isBuffering = true
                     val nextAttempt = if (hasStartedPlayback) 0 else attempt + 1
@@ -727,7 +754,15 @@ fun PlayerScreen(
                 val httpDetail = if (httpEx != null) {
                     " http=${httpEx.responseCode}${if (!xVodErr.isNullOrBlank()) " xVodErr=$xVodErr" else ""}"
                 } else ""
-                val uriStr = PlaybackDiagnostics.redactStreamUrl(loadEventInfo.uri.toString())
+                val uriRaw = loadEventInfo.uri.toString()
+                lastFailedLoadUri = uriRaw
+                if (!req.isLive && (error is EOFException ||
+                        httpEx?.responseCode in setOf(403, 404, 410, 416) ||
+                        error.javaClass.simpleName.contains("Cache", ignoreCase = true))
+                ) {
+                    MediaStreamCache.evictUri(uriRaw)
+                }
+                val uriStr = PlaybackDiagnostics.redactStreamUrl(uriRaw)
                 PlaybackDiagnostics.log(
                     "TvAppPlayer",
                     "LoadError type=${req.itemType} id=${req.itemId} dataType=${mediaLoadData.dataType} canceled=$wasCanceled$httpDetail posMs=${exoPlayer.currentPosition} bufAheadMs=${bufAheadMs()} uri=$uriStr err=${error.javaClass.simpleName}:${error.message}"
@@ -1198,6 +1233,7 @@ fun PlayerScreen(
                         text = "Retry",
                         modifier = Modifier.focusRequester(errorRetryFocusRequester),
                         onClick = {
+                            useMinimalHeadersRef.set(false)
                             isBuffering = true
                             latestOnRetryFreshLink(0, null)
                         }

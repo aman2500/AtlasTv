@@ -758,7 +758,8 @@ fun ChannelPreviewInspector(
                     context = context,
                     httpClient = httpClient,
                     streamHeadersProvider = streamHeadersProvider,
-                    useVodDiskCache = false
+                    useVodDiskCache = false,
+                    isLive = true
                 ).apply {
                     volume = if (isMuted) 0f else 1f
                     addListener(playerListener)

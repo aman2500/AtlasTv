@@ -1,7 +1,15 @@
 package com.tvapp.ui.player
 
+import androidx.media3.common.C
+import com.tvapp.data.stalker.StalkerApiException
+import com.tvapp.data.stalker.StalkerAuthException
+import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.SocketTimeoutException
 
 class PlaybackDiagnosticsTest {
 
@@ -96,5 +104,36 @@ class PlaybackDiagnosticsTest {
         assertEquals(5_500L, PlaybackDiagnostics.retryBackoffMs(isLive = true, httpStatus = null, causeName = "PlaylistStuckException", retryIndex = 2))
         // VOD 404 -> no live encoder backoff
         assertEquals(0L, PlaybackDiagnostics.retryBackoffMs(isLive = false, httpStatus = 404, causeName = null, retryIndex = 0))
+    }
+
+    @Test
+    fun transientResolveErrorRetriesNetworkAndApiBlipsButNotAuthOrCancel() {
+        assertTrue(PlaybackDiagnostics.isTransientResolveError(SocketTimeoutException("Read timed out")))
+        assertTrue(PlaybackDiagnostics.isTransientResolveError(StalkerApiException("Empty create_link response")))
+        assertFalse(PlaybackDiagnostics.isTransientResolveError(StalkerAuthException("Invalid MAC")))
+        assertFalse(PlaybackDiagnostics.isTransientResolveError(CancellationException("User navigated away")))
+    }
+
+    @Test
+    fun playerFactorySeparatesLiveVsVodRetriesAndMinimalHeaders() {
+        assertEquals(PlayerFactory.LIVE_MIN_LOADABLE_RETRIES, PlayerFactory.loadableRetryCount(isLive = true))
+        assertEquals(PlayerFactory.VOD_MIN_LOADABLE_RETRIES, PlayerFactory.loadableRetryCount(isLive = false))
+        assertTrue(PlayerFactory.loadableRetryCount(isLive = true) < PlayerFactory.loadableRetryCount(isLive = false))
+
+        assertEquals(C.TIME_UNSET, PlayerFactory.retryDelayOverrideMs(403, 1))
+        assertEquals(2_000L, PlayerFactory.retryDelayOverrideMs(429, 1))
+        assertEquals(4_000L, PlayerFactory.retryDelayOverrideMs(429, 2))
+        assertEquals(8_000L, PlayerFactory.retryDelayOverrideMs(429, 6))
+        assertNull(PlayerFactory.retryDelayOverrideMs(503, 1))
+
+        val minimal = PlayerFactory.minimalStreamHeaders(
+            mapOf(
+                "User-Agent" to "MAG200-Test",
+                "X-User-Agent" to "Model: MAG424",
+                "Cookie" to "mac=00:1A:79:AA:BB:CC; token=secret",
+                "Referer" to "https://portal.example.com/"
+            )
+        )
+        assertEquals(mapOf("User-Agent" to "MAG200-Test"), minimal)
     }
 }

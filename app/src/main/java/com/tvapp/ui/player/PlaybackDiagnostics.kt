@@ -2,7 +2,11 @@ package com.tvapp.ui.player
 
 import android.util.Log
 import androidx.media3.common.Player
+import com.tvapp.data.stalker.StalkerApiException
+import com.tvapp.data.stalker.StalkerAuthException
+import kotlinx.coroutines.CancellationException
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -143,6 +147,23 @@ object PlaybackDiagnostics {
         kbps <= 0L -> ""
         kbps >= 1_000L -> String.format(Locale.US, "%.1f Mbps", kbps / 1000.0)
         else -> "$kbps kbps"
+    }
+
+    /**
+     * Returns true when a `create_link` failure is likely transient (timeout, socket blip, or
+     * temporary empty/5xx portal response) and worth 1 automatic retry with a fresh handshake.
+     */
+    fun isTransientResolveError(err: Throwable): Boolean {
+        if (err is CancellationException || err is StalkerAuthException) return false
+        var cur: Throwable? = err
+        while (cur != null) {
+            if (cur is IOException || cur is StalkerApiException) return true
+            cur = cur.cause
+        }
+        val msg = err.message.orEmpty()
+        return msg.contains("timeout", ignoreCase = true) ||
+            msg.contains("HTTP 5", ignoreCase = true) ||
+            msg.contains("connection", ignoreCase = true)
     }
 
     /**
