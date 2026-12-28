@@ -7,8 +7,10 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import com.tvapp.MainActivity
 import com.tvapp.ui.player.PlaybackDiagnostics
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -16,6 +18,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface ApkInstallEvent {
     data object Succeeded : ApkInstallEvent
@@ -31,17 +34,82 @@ sealed interface ApkInstallEvent {
  * Falls back cleanly to `FileProvider` + `ACTION_VIEW` only if an OEM rejects sessions.
  */
 object ApkSessionInstaller {
+    private const val PREFS_NAME = "tvapp_self_update"
+    private const val KEY_PENDING_RELAUNCH_MS = "pending_relaunch_ms"
+    private const val RELAUNCH_WINDOW_MS = 5L * 60_000L
+
     private val _events = MutableSharedFlow<ApkInstallEvent>(extraBufferCapacity = 4)
     val events: SharedFlow<ApkInstallEvent> = _events.asSharedFlow()
+    private val relaunchedInProcess = AtomicBoolean(false)
 
     internal fun emitEvent(event: ApkInstallEvent) {
         _events.tryEmit(event)
+    }
+
+    internal fun markPendingRelaunch(context: Context) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_PENDING_RELAUNCH_MS, System.currentTimeMillis())
+            .apply()
+    }
+
+    /**
+     * Automatically relaunches AtlasTV after an in-app self-update finishes.
+     * Guarded by a short-lived marker (or recent `pending_update.apk` in cacheDir) and an
+     * in-process atomic flag so both `STATUS_SUCCESS` and `MY_PACKAGE_REPLACED` never double-launch.
+     */
+    internal fun tryAutoRelaunchAfterUpdate(context: Context, source: String) {
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val markedAt = prefs.getLong(KEY_PENDING_RELAUNCH_MS, 0L)
+        val pendingApk = File(appCtx.cacheDir, "pending_update.apk")
+        val githubApk = File(appCtx.cacheDir, "github_release_update.apk")
+        val hasRecentMarker = markedAt > 0L && (now - markedAt) in 0L..RELAUNCH_WINDOW_MS
+        val hasRecentApk = (pendingApk.exists() && (now - pendingApk.lastModified()) in 0L..RELAUNCH_WINDOW_MS) ||
+            (githubApk.exists() && (now - githubApk.lastModified()) in 0L..RELAUNCH_WINDOW_MS)
+
+        if (!hasRecentMarker && !hasRecentApk) return
+        if (!relaunchedInProcess.compareAndSet(false, true)) return
+
+        // Clear marker & staged APK files so future background/ADB updates don't unexpectedly pop open
+        prefs.edit().remove(KEY_PENDING_RELAUNCH_MS).apply()
+        runCatching { if (pendingApk.exists()) pendingApk.delete() }
+        runCatching { if (githubApk.exists()) githubApk.delete() }
+
+        val powerMgr = appCtx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (powerMgr != null && !powerMgr.isInteractive) {
+            PlaybackDiagnostics.log("TvAppUpdate", "Skip auto-relaunch ($source): TV screen is off")
+            return
+        }
+
+        val launchIntent = (
+            appCtx.packageManager.getLeanbackLaunchIntentForPackage(appCtx.packageName)
+                ?: appCtx.packageManager.getLaunchIntentForPackage(appCtx.packageName)
+                ?: Intent(appCtx, MainActivity::class.java)
+            ).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+                )
+            }
+        runCatching {
+            PlaybackDiagnostics.log("TvAppUpdate", "Auto-relaunching AtlasTV after update ($source)")
+            Toast.makeText(appCtx, "AtlasTV updated — restarting…", Toast.LENGTH_SHORT).show()
+            appCtx.startActivity(launchIntent)
+        }.onFailure { err ->
+            PlaybackDiagnostics.log("TvAppUpdate", "Auto-relaunch blocked ($source): ${err.message}")
+            Toast.makeText(appCtx, "AtlasTV updated — ready to open!", Toast.LENGTH_LONG).show()
+        }
     }
 
     suspend fun install(context: Context, apkFile: File): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             require(apkFile.exists() && apkFile.length() > 1024L) { "Update APK file is missing or empty." }
             val appCtx = context.applicationContext
+            markPendingRelaunch(appCtx)
             val packageInstaller = appCtx.packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                 setAppPackageName(appCtx.packageName)
@@ -119,7 +187,7 @@ class ApkInstallResultReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_SUCCESS -> {
                 PlaybackDiagnostics.log("TvAppUpdate", "App update installed successfully")
                 ApkSessionInstaller.emitEvent(ApkInstallEvent.Succeeded)
-                Toast.makeText(context, "AtlasTV updated successfully!", Toast.LENGTH_SHORT).show()
+                ApkSessionInstaller.tryAutoRelaunchAfterUpdate(context, source = "STATUS_SUCCESS")
             }
             PackageInstaller.STATUS_FAILURE_ABORTED -> {
                 PlaybackDiagnostics.log("TvAppUpdate", "Update cancelled by user")
@@ -136,5 +204,16 @@ class ApkInstallResultReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_INSTALL_RESULT = "com.tvapp.ACTION_APK_INSTALL_RESULT"
+    }
+}
+
+/**
+ * Triggered by Android right after AtlasTV replaces itself with a newer APK so the app
+ * restarts automatically instead of leaving the user on the Google TV Home screen.
+ */
+class AppUpdateReplacedReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        ApkSessionInstaller.tryAutoRelaunchAfterUpdate(context, source = "MY_PACKAGE_REPLACED")
     }
 }
