@@ -147,7 +147,8 @@ object PlaybackDiagnostics {
 
     /**
      * Computes a smart delay before requesting a fresh stream link on playback error.
-     * - HTTP 401/403 (expired Stalker token): 0ms (refresh immediately).
+     * - HTTP 401/403 (expired Stalker token): 0ms on first retry (instant token refresh),
+     *   then 1.5s on subsequent retries so rate-limited edge servers get a brief breather.
      * - Live TV encoder reboot / transient 404/410/502/503/504 or HLS PlaylistStuckException:
      *   progressive backoff (1.5s -> 3.5s -> 5.5s) so we don't burn all retries in 3s while
      *   the upstream broadcaster's transcoder is restarting.
@@ -158,7 +159,9 @@ object PlaybackDiagnostics {
         causeName: String?,
         retryIndex: Int
     ): Long {
-        if (httpStatus == 401 || httpStatus == 403) return 0L
+        if (httpStatus == 401 || httpStatus == 403) {
+            return if (retryIndex.coerceAtLeast(0) == 0) 0L else 1_500L
+        }
         val isEncoderRestart = httpStatus in setOf(404, 410, 502, 503, 504) ||
             (causeName?.contains("PlaylistStuck", ignoreCase = true) == true)
         if (!isLive || !isEncoderRestart) return 0L

@@ -1,12 +1,15 @@
 package com.tvapp.ui.player
 
 import android.content.Context
+import android.net.Uri
 import android.os.StatFs
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSink
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheKeyFactory
@@ -14,6 +17,7 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
+import java.util.Locale
 
 data class DiskCacheStats(
     val usedBytes: Long,
@@ -70,6 +74,56 @@ object MediaStreamCache {
         return trimmed.substringBefore('?').substringBefore('#')
     }
 
+    /**
+     * Returns true for manifests, playlists, encryption keys, and non-HTTP URIs that MUST bypass
+     * the disk cache and always fetch fresh from the server.
+     *
+     * Caching HLS `.m3u8` / DASH `.mpd` playlists under a token-stripped key breaks token-gated
+     * VOD servers (e.g. `X-Vod-Error: auth_missing_token` / HTTP 403): on resume or fresh-link
+     * retry, serving the stale cached playlist skips sending the new `?token=` to the edge server
+     * and replays expired segment URLs.
+     */
+    fun shouldBypassDiskCache(rawUri: String): Boolean {
+        val trimmed = rawUri.trim()
+        if (trimmed.isEmpty()) return true
+        val lower = trimmed.lowercase(Locale.US)
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return true
+
+        val parsed = trimmed.toHttpUrlOrNull()
+        val path = (parsed?.encodedPath ?: lower.substringBefore('?').substringBefore('#'))
+            .lowercase(Locale.US)
+        val query = (parsed?.encodedQuery ?: lower.substringAfter('?', "").substringBefore('#'))
+            .lowercase(Locale.US)
+
+        if (MANIFEST_EXTENSIONS.any { path.endsWith(it) } ||
+            path.endsWith("/manifest") ||
+            path.endsWith("/playlist") ||
+            path.contains(".m3u8") ||
+            path.contains(".mpd")
+        ) {
+            return true
+        }
+
+        // Known media segment / container extensions are always safe to cache on disk.
+        if (MEDIA_SEGMENT_EXTENSIONS.any { path.endsWith(it) }) {
+            return false
+        }
+
+        // Extensionless manifest endpoints (e.g. /play/123?format=m3u8 or /chunklist).
+        return query.contains("m3u8") ||
+            query.contains("mpd") ||
+            path.contains("chunklist") ||
+            path.contains("manifest") ||
+            path.contains("playlist")
+    }
+
+    private val MANIFEST_EXTENSIONS = listOf(".m3u8", ".m3u", ".mpd", ".ism", ".isml", ".key")
+    private val MEDIA_SEGMENT_EXTENSIONS = listOf(
+        ".ts", ".m2ts", ".m4s", ".mp4", ".m4v", ".m4a", ".mkv", ".avi", ".mov",
+        ".webm", ".mpg", ".mpeg", ".aac", ".mp3", ".flac", ".ogg", ".opus",
+        ".fmp4", ".cmfv", ".cmfa", ".vtt", ".srt"
+    )
+
     private val tokenStrippingKeyFactory = CacheKeyFactory { dataSpec: DataSpec ->
         dataSpec.key ?: stableCacheKey(dataSpec.uri.toString())
     }
@@ -91,17 +145,31 @@ object MediaStreamCache {
             }
             runCatching {
                 val dbProvider = StandaloneDatabaseProvider(context.applicationContext)
-                SimpleCache(dir, LeastRecentlyUsedCacheEvictor(capBytes), dbProvider).also {
-                    cache = it
+                SimpleCache(dir, LeastRecentlyUsedCacheEvictor(capBytes), dbProvider).also { created ->
+                    cache = created
+                    val purged = purgeBypassedKeysLocked(created)
                     PlaybackDiagnostics.log(
                         "TvAppCache",
-                        "Initialized VOD SimpleCache cap=${capBytes / (1024 * 1024)}MB free=${freeBytes / (1024 * 1024)}MB"
+                        "Initialized VOD SimpleCache cap=${capBytes / (1024 * 1024)}MB free=${freeBytes / (1024 * 1024)}MB${if (purged > 0) " purgedManifests=$purged" else ""}"
                     )
                 }
             }.onFailure { err ->
                 PlaybackDiagnostics.log("TvAppCache", "SimpleCache init failed: ${err.message}")
             }.getOrNull()
         }
+    }
+
+    private fun purgeBypassedKeysLocked(simpleCache: SimpleCache): Int {
+        var removed = 0
+        for (key in simpleCache.keys.toList()) {
+            if (shouldBypassDiskCache(key)) {
+                runCatching {
+                    simpleCache.removeResource(key)
+                    removed++
+                }
+            }
+        }
+        return removed
     }
 
     fun buildVodDataSourceFactory(
@@ -112,12 +180,61 @@ object MediaStreamCache {
         val writeSink = CacheDataSink.Factory()
             .setCache(simpleCache)
             .setFragmentSize(CACHE_FRAGMENT_BYTES)
-        return CacheDataSource.Factory()
+        val cacheFactory = CacheDataSource.Factory()
             .setCache(simpleCache)
             .setUpstreamDataSourceFactory(upstreamFactory)
             .setCacheWriteDataSinkFactory(writeSink)
             .setCacheKeyFactory(tokenStrippingKeyFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        return DataSource.Factory {
+            ManifestBypassDataSource(
+                cacheDataSource = cacheFactory.createDataSource(),
+                directDataSource = upstreamFactory.createDataSource()
+            )
+        }
+    }
+
+    /**
+     * Routes manifests/playlists/keys directly to upstream so fresh `?token=` auth handshakes
+     * are never shadowed by stale disk cache entries, while caching actual media segments/files.
+     */
+    private class ManifestBypassDataSource(
+        private val cacheDataSource: DataSource,
+        private val directDataSource: DataSource
+    ) : DataSource {
+        private var activeDataSource: DataSource? = null
+
+        override fun addTransferListener(transferListener: TransferListener) {
+            cacheDataSource.addTransferListener(transferListener)
+            directDataSource.addTransferListener(transferListener)
+        }
+
+        override fun open(dataSpec: DataSpec): Long {
+            val chosen = if (shouldBypassDiskCache(dataSpec.uri.toString())) {
+                directDataSource
+            } else {
+                cacheDataSource
+            }
+            activeDataSource = chosen
+            return chosen.open(dataSpec)
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            return activeDataSource?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+        }
+
+        override fun getUri(): Uri? = activeDataSource?.uri
+
+        override fun getResponseHeaders(): Map<String, List<String>> =
+            activeDataSource?.responseHeaders ?: emptyMap()
+
+        override fun close() {
+            try {
+                activeDataSource?.close()
+            } finally {
+                activeDataSource = null
+            }
+        }
     }
 
     fun stats(context: Context): DiskCacheStats {

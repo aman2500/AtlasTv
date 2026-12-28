@@ -674,7 +674,7 @@ fun PlayerScreen(
                         val expectedSession = req.sessionKey
                         PlaybackDiagnostics.log(
                             "TvAppPlayer",
-                            "Live encoder backoff=${backoffMs}ms before retry type=${req.itemType} id=${req.itemId} nextAttempt=$nextAttempt midLinkRec=$midStreamLinkRecoveryCount"
+                            "Retry backoff=${backoffMs}ms before fresh link type=${req.itemType} id=${req.itemId} http=$httpStatus nextAttempt=$nextAttempt midLinkRec=$midStreamLinkRecoveryCount"
                         )
                         delayedRetryJob = playerScope.launch {
                             delay(backoffMs)
@@ -710,11 +710,21 @@ fun PlayerScreen(
                 error: IOException,
                 wasCanceled: Boolean
             ) {
-                if (wasCanceled) return
+                val httpEx = generateSequence<Throwable>(error) { it.cause }
+                    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                    .firstOrNull()
+                if (wasCanceled && httpEx == null) return
                 val req = latestRequest
+                val xVodErr = httpEx?.headerFields?.entries
+                    ?.firstOrNull { it.key.equals("X-Vod-Error", ignoreCase = true) }
+                    ?.value?.firstOrNull()
+                val httpDetail = if (httpEx != null) {
+                    " http=${httpEx.responseCode}${if (!xVodErr.isNullOrBlank()) " xVodErr=$xVodErr" else ""}"
+                } else ""
+                val uriStr = PlaybackDiagnostics.redactStreamUrl(loadEventInfo.uri.toString())
                 PlaybackDiagnostics.log(
                     "TvAppPlayer",
-                    "LoadError type=${req.itemType} id=${req.itemId} dataType=${mediaLoadData.dataType} posMs=${exoPlayer.currentPosition} bufAheadMs=${bufAheadMs()} err=${error.javaClass.simpleName}:${error.message} cause=${error.cause?.javaClass?.simpleName}:${error.cause?.message}"
+                    "LoadError type=${req.itemType} id=${req.itemId} dataType=${mediaLoadData.dataType} canceled=$wasCanceled$httpDetail posMs=${exoPlayer.currentPosition} bufAheadMs=${bufAheadMs()} uri=$uriStr err=${error.javaClass.simpleName}:${error.message}"
                 )
             }
 

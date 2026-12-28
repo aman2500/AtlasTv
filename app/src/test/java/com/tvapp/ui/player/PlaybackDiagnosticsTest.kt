@@ -86,9 +86,10 @@ class PlaybackDiagnosticsTest {
 
     @Test
     fun retryBackoffMsDelaysLiveEncoderRebootsButRefreshes403Immediately() {
-        // Expired token (401/403) -> immediate refresh
+        // Expired token (401/403) -> immediate refresh on first retry, 1.5s breather on second+
         assertEquals(0L, PlaybackDiagnostics.retryBackoffMs(isLive = true, httpStatus = 403, causeName = null, retryIndex = 0))
         assertEquals(0L, PlaybackDiagnostics.retryBackoffMs(isLive = false, httpStatus = 401, causeName = null, retryIndex = 0))
+        assertEquals(1_500L, PlaybackDiagnostics.retryBackoffMs(isLive = false, httpStatus = 403, causeName = null, retryIndex = 1))
         // Live TV encoder reboot (404 / PlaylistStuckException) -> 1.5s -> 3.5s -> 5.5s
         assertEquals(1_500L, PlaybackDiagnostics.retryBackoffMs(isLive = true, httpStatus = 404, causeName = null, retryIndex = 0))
         assertEquals(3_500L, PlaybackDiagnostics.retryBackoffMs(isLive = true, httpStatus = 404, causeName = null, retryIndex = 1))
