@@ -76,6 +76,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
@@ -291,6 +292,7 @@ fun PlayerScreen(
 
     var consumedHandoffUrl by remember { mutableStateOf<String?>(null) }
     var readyStartedWallMs by remember { mutableLongStateOf(0L) }
+    var prepareStartedWallMs by remember { mutableLongStateOf(0L) }
 
     val exoPlayer = remember {
         if (handoffPlayer != null) {
@@ -483,6 +485,7 @@ fun PlayerScreen(
                 } else {
                     val now = System.currentTimeMillis()
                     readyStartedWallMs = now
+                    prepareStartedWallMs = now
                     bufferingStartedWallMs = now
                     bufferingStalledMs = 0L
                     hasStartedPlayback = false
@@ -600,10 +603,13 @@ fun PlayerScreen(
                 val startMs = readyStartedWallMs
                 val req = latestRequest
                 val fmt = exoPlayer.videoFormat?.let { "${it.width}x${it.height}@${it.frameRate}" } ?: "unknown"
+                val audioFmt = exoPlayer.audioFormat?.let {
+                    "${it.sampleMimeType ?: "?"}@${it.sampleRate}Hz/${it.channelCount}ch"
+                } ?: "none"
                 if (startMs > 0L) {
                     PlaybackDiagnostics.log(
                         "TvAppPlayer",
-                        "FirstFrame type=${req.itemType} id=${req.itemId} ttffMs=${System.currentTimeMillis() - startMs} fmt=$fmt"
+                        "FirstFrame type=${req.itemType} id=${req.itemId} ttffMs=${System.currentTimeMillis() - startMs} fmt=$fmt audio=$audioFmt"
                     )
                     readyStartedWallMs = 0L
                 }
@@ -781,6 +787,32 @@ fun PlayerScreen(
                         "DroppedFrames type=${req.itemType} id=${req.itemId} count=$droppedFrames in ${elapsedMs}ms"
                     )
                 }
+            }
+
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long
+            ) {
+                val req = latestRequest
+                val sincePrep = if (prepareStartedWallMs > 0L) System.currentTimeMillis() - prepareStartedWallMs else -1L
+                PlaybackDiagnostics.log(
+                    "TvAppPlayer",
+                    "AudioDecoderInit type=${req.itemType} id=${req.itemId} sincePrepMs=$sincePrep initDurMs=$initializationDurationMs decoder=$decoderName"
+                )
+            }
+
+            override fun onAudioTrackInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                audioTrackConfig: AudioSink.AudioTrackConfig
+            ) {
+                val req = latestRequest
+                val sincePrep = if (prepareStartedWallMs > 0L) System.currentTimeMillis() - prepareStartedWallMs else -1L
+                PlaybackDiagnostics.log(
+                    "TvAppPlayer",
+                    "AudioTrackInit type=${req.itemType} id=${req.itemId} sincePrepMs=$sincePrep enc=${audioTrackConfig.encoding} sr=${audioTrackConfig.sampleRate} chCfg=${audioTrackConfig.channelConfig} offload=${audioTrackConfig.offload} tunnel=${audioTrackConfig.tunneling} bufBytes=${audioTrackConfig.bufferSize}"
+                )
             }
 
             override fun onAudioUnderrun(

@@ -3,6 +3,7 @@ package com.tvapp.ui.player
 import android.content.Context
 import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
@@ -38,7 +39,8 @@ object PlayerFactory {
         httpClient: OkHttpClient,
         streamHeadersProvider: () -> Map<String, String>,
         useVodDiskCache: Boolean,
-        isLive: Boolean = !useVodDiskCache
+        isLive: Boolean = !useVodDiskCache,
+        handleAudioFocus: Boolean = true
     ): ExoPlayer {
         val dynamicClient = httpClient.newBuilder()
             .addInterceptor { chain ->
@@ -81,10 +83,16 @@ object PlayerFactory {
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
             .setLoadErrorHandlingPolicy(IptvLoadErrorHandlingPolicy(loadableRetryCount(isLive)))
 
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
         return ExoPlayer.Builder(context)
             .setRenderersFactory(SafeRenderersFactory(context))
             .setLoadControl(loadControl)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setAudioAttributes(audioAttributes, handleAudioFocus)
             .build()
     }
 

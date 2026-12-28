@@ -190,12 +190,25 @@ try {
 
 $uploadUrl = "http://${TvIp}:${LanPort}/api/update-apk"
 Write-Host "Sending APK update ($apkSizeMb MB) to $uploadUrl ..." -ForegroundColor Cyan
-$resp = Invoke-RestMethod `
-    -Method Post `
-    -Uri $uploadUrl `
-    -InFile $apk `
-    -ContentType 'application/vnd.android.package-archive' `
-    -TimeoutSec 120
+$curlExe = Get-Command curl.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+if ($curlExe) {
+    $rawJson = & $curlExe -sS --fail-with-body --max-time 120 -X POST `
+        -H "Content-Type: application/vnd.android.package-archive" `
+        -H "Expect:" `
+        --data-binary "@$apk" `
+        $uploadUrl
+    if ($LASTEXITCODE -ne 0) {
+        throw "curl upload failed (exit $LASTEXITCODE): $rawJson"
+    }
+    $resp = $rawJson | ConvertFrom-Json
+} else {
+    $resp = Invoke-RestMethod `
+        -Method Post `
+        -Uri $uploadUrl `
+        -InFile $apk `
+        -ContentType 'application/vnd.android.package-archive' `
+        -TimeoutSec 120
+}
 
 if (-not $resp.ok) {
     $msg = if ($resp.error) { $resp.error } else { "Unknown error" }
