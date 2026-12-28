@@ -44,6 +44,7 @@ fun ExitConfirmDialog(
     onConfirmExit: () -> Unit
 ) {
     val stayFocusRequester = remember { FocusRequester() }
+    val exitFocusRequester = remember { FocusRequester() }
 
     BackHandler(enabled = true) { onStay() }
 
@@ -91,12 +92,16 @@ fun ExitConfirmDialog(
                     modifier = Modifier
                         .weight(1f)
                         .focusRequester(stayFocusRequester)
+                        .focusProperties { right = exitFocusRequester }
                 )
                 TvSecondaryButton(
                     text = "Exit to Home",
                     textColor = TvColors.LiveRed,
                     onClick = onConfirmExit,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(exitFocusRequester)
+                        .focusProperties { left = stayFocusRequester }
                 )
             }
         }

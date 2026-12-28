@@ -129,7 +129,17 @@ class MainActivity : ComponentActivity() {
                 TvAppRoot(
                     container = container,
                     registerSearchKeyHandler = { cb -> openSearchCallback = cb },
-                    registerOverlayBackHandler = { cb -> overlayBackHandler = cb }
+                    registerOverlayBackHandler = { cb -> overlayBackHandler = cb },
+                    onExitToLauncher = {
+                        ActivePlayerRegistry.releaseAll()
+                        val homeIntent = Intent(Intent.ACTION_MAIN).apply {
+                            addCategory(Intent.CATEGORY_HOME)
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                        }
+                        runCatching { startActivity(homeIntent) }
+                        runCatching { moveTaskToBack(true) }
+                        finish()
+                    }
                 )
             }
         }
@@ -184,7 +194,8 @@ class MainActivity : ComponentActivity() {
 private fun TvAppRoot(
     container: com.tvapp.di.AppContainer,
     registerSearchKeyHandler: (() -> Unit) -> Unit,
-    registerOverlayBackHandler: ((() -> Boolean)?) -> Unit
+    registerOverlayBackHandler: ((() -> Boolean)?) -> Unit,
+    onExitToLauncher: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     val db = container.db
@@ -2780,7 +2791,7 @@ private fun TvAppRoot(
                     },
                     onConfirmExit = {
                         activeModal = ActiveModal.None
-                        (context as? Activity)?.finish()
+                        onExitToLauncher()
                     }
                 )
             }
