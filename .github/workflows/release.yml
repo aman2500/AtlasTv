@@ -56,6 +56,7 @@ jobs:
         run: pwsh -NoProfile -File ./scripts/check-secrets.ps1
 
       - name: Restore consistent Android TV signing keystore
+        id: keystore
         env:
           KEYSTORE_B64: ${{ secrets.ATLAS_DEBUG_KEYSTORE_B64 }}
         run: |
@@ -64,10 +65,11 @@ jobs:
             echo "Set it to base64(~/.android/debug.keystore) so TVs update in-place without losing settings."
             exit 1
           fi
-          mkdir -p "$HOME/.android"
-          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$HOME/.android/debug.keystore"
-          chmod 600 "$HOME/.android/debug.keystore"
-          ls -la "$HOME/.android/debug.keystore"
+          KS_PATH="${RUNNER_TEMP}/atlas-debug.keystore"
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$KS_PATH"
+          chmod 600 "$KS_PATH"
+          echo "path=$KS_PATH" >> "$GITHUB_OUTPUT"
+          ls -la "$KS_PATH"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -81,9 +83,12 @@ jobs:
       - name: Run unit tests & build clean public APK
         run: |
           chmod +x ./gradlew
-          ./gradlew testDebugUnitTest assembleDebug -PpublicRelease=true --no-daemon
+          ./gradlew testDebugUnitTest assembleDebug \
+            -PpublicRelease=true \
+            -PdebugKeystorePath="${{ steps.keystore.outputs.path }}" \
+            --no-daemon
 
-      - name: Verify clean public APK & prepare release artifact
+      - name: Verify clean public APK, signing certificate & prepare release artifact
         id: apk
         run: |
           BC="app/build/generated/source/buildConfig/debug/com/tvapp/BuildConfig.java"
@@ -98,6 +103,14 @@ jobs:
           HEAD_HEX=$(head -c 2 "$OUT" | od -An -tx1 | tr -d ' \n')
           if [ "$HEAD_HEX" != "504b" ]; then
             echo "ERROR: Built APK does not start with ZIP/PK magic bytes ($HEAD_HEX)"
+            exit 1
+          fi
+          EXPECTED_FP=$(keytool -list -v -keystore "${{ steps.keystore.outputs.path }}" -storepass android -alias androiddebugkey | awk '/SHA256:/ {print $2; exit}')
+          ACTUAL_FP=$(keytool -printcert -jarfile "$OUT" | awk '/SHA256:/ {print $2; exit}')
+          echo "Expected cert SHA-256: $EXPECTED_FP"
+          echo "Built APK cert SHA-256: $ACTUAL_FP"
+          if [ -z "$EXPECTED_FP" ] || [ "$EXPECTED_FP" != "$ACTUAL_FP" ]; then
+            echo "ERROR: Built APK signing certificate does not match ATLAS_DEBUG_KEYSTORE_B64!"
             exit 1
           fi
           SHA=$(sha256sum "$OUT" | awk '{print $1}')

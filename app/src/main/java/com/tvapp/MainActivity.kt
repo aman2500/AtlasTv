@@ -527,6 +527,7 @@ private fun TvAppRoot(
     var pendingApkUpdateFile by remember { mutableStateOf<java.io.File?>(null) }
     var pendingUpdate by remember { mutableStateOf<PendingUpdateState>(PendingUpdateState.None) }
     var isCheckingUpdates by remember { mutableStateOf(false) }
+    var lastGitHubCheckWallMs by remember { mutableStateOf(0L) }
     var updateStatusMessage by remember { mutableStateOf("") }
     var githubRepo by remember { mutableStateOf(tmdbTokenStore.getGitHubRepo()) }
 
@@ -576,6 +577,7 @@ private fun TvAppRoot(
 
     fun checkForGitHubUpdates(silent: Boolean) {
         if (isCheckingUpdates) return
+        lastGitHubCheckWallMs = System.currentTimeMillis()
         scope.launch {
             isCheckingUpdates = true
             if (!silent) updateStatusMessage = "Checking GitHub ($githubRepo)…"
@@ -664,6 +666,11 @@ private fun TvAppRoot(
                     (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls())
                 ) {
                     launchApkInstaller(pending)
+                } else {
+                    val elapsed = System.currentTimeMillis() - lastGitHubCheckWallMs
+                    if (lastGitHubCheckWallMs > 0L && elapsed >= 15L * 60_000L && pendingUpdate is PendingUpdateState.None) {
+                        checkForGitHubUpdates(silent = true)
+                    }
                 }
             }
         }

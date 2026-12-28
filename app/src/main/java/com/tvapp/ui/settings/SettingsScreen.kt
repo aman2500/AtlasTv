@@ -458,48 +458,40 @@ fun SettingsScreen(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    when (pendingUpdate) {
-                        is PendingUpdateState.ReadyToInstall -> {
-                            TvPrimaryButton(
-                                text = "Install ${pendingUpdate.versionLabel}",
-                                onClick = onTriggerPendingUpdate
-                            )
-                        }
-                        is PendingUpdateState.AvailableOnGitHub -> {
-                            TvPrimaryButton(
-                                text = "Download & Install ${pendingUpdate.release.tagName}",
-                                onClick = onTriggerPendingUpdate
-                            )
-                        }
-                        is PendingUpdateState.Downloading -> {
-                            TvSecondaryButton(
-                                text = "Downloading…",
-                                enabled = false,
-                                onClick = {}
-                            )
-                        }
-                        PendingUpdateState.None -> {
-                            TvPrimaryButton(
-                                text = if (isCheckingUpdates) "Checking…" else "Check for Updates",
-                                enabled = !isCheckingUpdates,
-                                onClick = {
+                    // Single persistent primary button across all update states so D-pad focus
+                    // never drops when clicking Check -> Download & Install -> Downloading -> Install.
+                    val primaryUpdateLabel = when (val cur = pendingUpdate) {
+                        is PendingUpdateState.ReadyToInstall -> "Install ${cur.versionLabel}"
+                        is PendingUpdateState.AvailableOnGitHub -> "Download & Install ${cur.release.tagName}"
+                        is PendingUpdateState.Downloading -> "Downloading… ${cur.progressPercent}%"
+                        PendingUpdateState.None -> if (isCheckingUpdates) "Checking…" else "Check for Updates"
+                    }
+                    TvPrimaryButton(
+                        text = primaryUpdateLabel,
+                        onClick = {
+                            when (pendingUpdate) {
+                                is PendingUpdateState.ReadyToInstall,
+                                is PendingUpdateState.AvailableOnGitHub -> onTriggerPendingUpdate()
+                                is PendingUpdateState.Downloading -> Unit
+                                PendingUpdateState.None -> if (!isCheckingUpdates) {
                                     if (githubRepoInput.trim() != githubRepo) {
                                         onSaveGitHubRepo(githubRepoInput)
                                     }
                                     onCheckForUpdates()
                                 }
-                            )
+                            }
                         }
-                    }
+                    )
                     if (pendingUpdate !is PendingUpdateState.None && pendingUpdate !is PendingUpdateState.Downloading) {
                         TvSecondaryButton(
                             text = if (isCheckingUpdates) "Checking…" else "Re-check GitHub",
-                            enabled = !isCheckingUpdates,
                             onClick = {
-                                if (githubRepoInput.trim() != githubRepo) {
-                                    onSaveGitHubRepo(githubRepoInput)
+                                if (!isCheckingUpdates) {
+                                    if (githubRepoInput.trim() != githubRepo) {
+                                        onSaveGitHubRepo(githubRepoInput)
+                                    }
+                                    onCheckForUpdates()
                                 }
-                                onCheckForUpdates()
                             }
                         )
                     }

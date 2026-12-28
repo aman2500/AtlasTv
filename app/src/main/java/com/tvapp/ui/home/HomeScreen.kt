@@ -141,18 +141,49 @@ fun HomeScreen(
             }
         }
 
-        // Non-intrusive Update Ready / GitHub Release banner
-        when (pendingUpdate) {
-            PendingUpdateState.None -> Unit
-            is PendingUpdateState.AvailableOnGitHub -> {
-                item(key = "update_banner_gh") {
+        // Non-intrusive Update Ready / GitHub Release banner (single persistent item + primary
+        // button across Available -> Downloading -> Ready so D-pad focus never drops on click)
+        if (pendingUpdate !is PendingUpdateState.None) {
+            item(key = "update_banner") {
+                val borderColor = if (pendingUpdate is PendingUpdateState.ReadyToInstall) {
+                    TvColors.Success.copy(alpha = 0.8f)
+                } else {
+                    TvColors.Accent.copy(alpha = 0.7f)
+                }
+                val titleText = when (pendingUpdate) {
+                    is PendingUpdateState.AvailableOnGitHub -> "Update Available: ${pendingUpdate.release.tagName}"
+                    is PendingUpdateState.Downloading -> "Downloading ${pendingUpdate.versionLabel}… ${pendingUpdate.progressPercent}%"
+                    is PendingUpdateState.ReadyToInstall -> "Update Ready (${pendingUpdate.versionLabel} • ${pendingUpdate.sourceLabel})"
+                    PendingUpdateState.None -> ""
+                }
+                val subtitleText = when (pendingUpdate) {
+                    is PendingUpdateState.AvailableOnGitHub ->
+                        pendingUpdate.release.notes.lineSequence().firstOrNull()?.take(110)
+                            ?.ifBlank { "New AtlasTV release ready to download from GitHub." }
+                            ?: "New AtlasTV release ready to download from GitHub."
+                    is PendingUpdateState.Downloading ->
+                        "Downloading update in background — installer will open automatically when finished."
+                    is PendingUpdateState.ReadyToInstall ->
+                        "Press Install Now when you're ready — your pins, profile, and TMDB key are preserved."
+                    PendingUpdateState.None -> ""
+                }
+                val primaryLabel = when (pendingUpdate) {
+                    is PendingUpdateState.AvailableOnGitHub -> "Download & Install"
+                    is PendingUpdateState.Downloading -> "Downloading… ${pendingUpdate.progressPercent}%"
+                    is PendingUpdateState.ReadyToInstall -> "Install Now"
+                    PendingUpdateState.None -> ""
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(TvColors.Surface)
+                        .border(1.5.dp, borderColor, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(TvColors.Surface)
-                            .border(1.5.dp, TvColors.Accent.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -161,96 +192,41 @@ fun HomeScreen(
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Text(
-                                text = "Update Available: ${pendingUpdate.release.tagName}",
-                                color = TvColors.Accent,
+                                text = titleText,
+                                color = if (pendingUpdate is PendingUpdateState.ReadyToInstall) TvColors.Success else TvColors.Accent,
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = pendingUpdate.release.notes.lineSequence().firstOrNull()?.take(110)
-                                    ?.ifBlank { "New AtlasTV release ready to download from GitHub." }
-                                    ?: "New AtlasTV release ready to download from GitHub.",
+                                text = subtitleText,
                                 color = TvColors.TextSecondary,
                                 fontSize = 12.sp
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TvPrimaryButton(
-                                text = "Download & Install",
-                                onClick = onTriggerPendingUpdate
+                                text = primaryLabel,
+                                onClick = {
+                                    if (pendingUpdate !is PendingUpdateState.Downloading) {
+                                        onTriggerPendingUpdate()
+                                    }
+                                }
                             )
-                            TvSecondaryButton(
-                                text = "Later",
-                                onClick = onDismissPendingUpdate
-                            )
+                            if (pendingUpdate !is PendingUpdateState.Downloading) {
+                                TvSecondaryButton(
+                                    text = "Later",
+                                    onClick = onDismissPendingUpdate
+                                )
+                            }
                         }
                     }
-                }
-            }
-            is PendingUpdateState.Downloading -> {
-                item(key = "update_banner_dl") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(TvColors.Surface)
-                            .border(1.5.dp, TvColors.Accent.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "Downloading ${pendingUpdate.versionLabel}… ${pendingUpdate.progressPercent}%",
-                            color = TvColors.Accent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                    if (pendingUpdate is PendingUpdateState.Downloading) {
                         LinearProgressIndicator(
                             progress = { (pendingUpdate.progressPercent / 100f).coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
                             color = TvColors.Accent,
                             trackColor = TvColors.SurfaceElevated
                         )
-                    }
-                }
-            }
-            is PendingUpdateState.ReadyToInstall -> {
-                item(key = "update_banner_ready") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(TvColors.Surface)
-                            .border(1.5.dp, TvColors.Success.copy(alpha = 0.8f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = "Update Ready (${pendingUpdate.versionLabel} • ${pendingUpdate.sourceLabel})",
-                                color = TvColors.Success,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Press Install Now when you're ready — your pins, profile, and TMDB key are preserved.",
-                                color = TvColors.TextSecondary,
-                                fontSize = 12.sp
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TvPrimaryButton(
-                                text = "Install Now",
-                                onClick = onTriggerPendingUpdate
-                            )
-                            TvSecondaryButton(
-                                text = "Later",
-                                onClick = onDismissPendingUpdate
-                            )
-                        }
                     }
                 }
             }

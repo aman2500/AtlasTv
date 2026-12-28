@@ -17,10 +17,22 @@ val localProps = Properties().apply {
 val isPublicReleaseBuild: Boolean = project.findProperty("publicRelease")?.toString()?.equals("true", ignoreCase = true) == true
 val rawTmdbToken: String = if (isPublicReleaseBuild) "" else localProps.getProperty("tmdb.token", "").trim()
 val escapedTmdbToken: String = rawTmdbToken.replace("\\", "\\\\").replace("\"", "\\\"")
+val customDebugKeystorePath: String = (
+    project.findProperty("debugKeystorePath")?.toString()
+        ?: System.getenv("ATLAS_DEBUG_KEYSTORE_PATH")
+    )?.trim().orEmpty()
 
 android {
     namespace = "com.tvapp"
     compileSdk = 35
+
+    if (customDebugKeystorePath.isNotEmpty()) {
+        signingConfigs {
+            getByName("debug") {
+                storeFile = file(customDebugKeystorePath)
+            }
+        }
+    }
 
     defaultConfig {
         applicationId = "com.tvapp"
