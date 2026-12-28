@@ -8,6 +8,7 @@ import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.provider.Settings
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.tvapp.MainActivity
@@ -95,12 +96,13 @@ object ApkSessionInstaller {
                         Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
                 )
             }
+        val canOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(appCtx)
         runCatching {
-            PlaybackDiagnostics.log("TvAppUpdate", "Auto-relaunching AtlasTV after update ($source)")
+            PlaybackDiagnostics.log("TvAppUpdate", "Auto-relaunching AtlasTV after update ($source, canDrawOverlays=$canOverlay)")
             Toast.makeText(appCtx, "AtlasTV updated — restarting…", Toast.LENGTH_SHORT).show()
             appCtx.startActivity(launchIntent)
         }.onFailure { err ->
-            PlaybackDiagnostics.log("TvAppUpdate", "Auto-relaunch blocked ($source): ${err.message}")
+            PlaybackDiagnostics.log("TvAppUpdate", "Auto-relaunch blocked ($source, canDrawOverlays=$canOverlay): ${err.message}")
             Toast.makeText(appCtx, "AtlasTV updated — ready to open!", Toast.LENGTH_LONG).show()
         }
     }

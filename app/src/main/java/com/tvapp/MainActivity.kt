@@ -588,8 +588,8 @@ private fun TvAppRoot(
             isCheckingUpdates = false
             res.onSuccess { rel ->
                 if (rel != null) {
-                    if (pendingUpdate !is PendingUpdateState.ReadyToInstall &&
-                        pendingUpdate !is PendingUpdateState.Downloading
+                    if (pendingUpdate !is PendingUpdateState.Downloading &&
+                        (!silent || pendingUpdate !is PendingUpdateState.ReadyToInstall)
                     ) {
                         pendingUpdate = PendingUpdateState.AvailableOnGitHub(rel)
                     }

@@ -1,5 +1,10 @@
 # AtlasTV Changelog
 
+## v1.1.2
+- **Sidebar wrap-around navigation**: Pressing **Up** on **Home** wraps smoothly to **Settings** at the bottom, and pressing **Down** on **Settings** wraps back to **Home** (with left-edge focus clamped so D-pad focus stays inside the rail).
+- **True auto-restart after updates**: Added `SYSTEM_ALERT_WINDOW` permission and an **Enable Auto-Restart** button under **Settings → App Updates** so Google TV allows AtlasTV to reopen automatically right after installing an update.
+- **Update UI focus & refresh fixes**: Preserves focus cleanly across **Check for Updates → Download & Install → Downloading → Install**, restores focus to content when dismissing the Home update banner, and forces manual **Re-check GitHub** to replace any stale staged APK.
+
 ## v1.1.1
 - **Fixed HLS/VOD `HTTP 403` errors on resume & retry**: Manifests and playlists (`.m3u8`, `.mpd`, `.key`) now always bypass the 400 MB VOD disk cache so fresh `?token=` auth handshakes reach the server while video segments stay cached.
 - **Upgraded D-pad scrubbing acceleration**: Duration-aware gears (`10s` → `30s` → `1m` → `2m` → `5m`), instant reset to `10s` on direction reversal, smooth hold-to-scrub pacing, `OK` to commit immediately, and live step-rate HUD badge.

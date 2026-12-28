@@ -215,7 +215,10 @@ fun HomeScreen(
                             if (pendingUpdate !is PendingUpdateState.Downloading) {
                                 TvSecondaryButton(
                                     text = "Later",
-                                    onClick = onDismissPendingUpdate
+                                    onClick = {
+                                        onDismissPendingUpdate()
+                                        runCatching { firstContentRequester.requestFocus() }
+                                    }
                                 )
                             }
                         }

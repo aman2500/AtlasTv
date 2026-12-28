@@ -1,5 +1,9 @@
 package com.tvapp.ui.settings
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +32,7 @@ import com.tvapp.ui.components.TvPrimaryButton
 import com.tvapp.ui.components.TvSecondaryButton
 import com.tvapp.ui.components.TvTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,9 +43,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.tvapp.BuildConfig
 import com.tvapp.data.companion.QrCodeGenerator
 import com.tvapp.data.companion.SubmittedProfilePayload
@@ -94,6 +103,20 @@ fun SettingsScreen(
 ) {
     var tmdbTokenInput by remember(tmdbCustomToken) { mutableStateOf(tmdbCustomToken) }
     var githubRepoInput by remember(githubRepo) { mutableStateOf(githubRepo) }
+    val settingsContext = LocalContext.current
+    val settingsLifecycle = LocalLifecycleOwner.current
+    var canAutoRestartOverlay by remember {
+        mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(settingsContext))
+    }
+    DisposableEffect(settingsLifecycle, settingsContext) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canAutoRestartOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(settingsContext)
+            }
+        }
+        settingsLifecycle.lifecycle.addObserver(observer)
+        onDispose { settingsLifecycle.lifecycle.removeObserver(observer) }
+    }
     var name by remember(activeProfile?.id) { mutableStateOf(activeProfile?.name ?: "My IPTV") }
     var portalUrl by remember(activeProfile?.id) {
         mutableStateOf(if (activeProfile?.isDemo == true) "" else activeProfile?.portalUrl.orEmpty())
@@ -504,6 +527,55 @@ fun SettingsScreen(
                 }
                 if (updateStatusMessage.isNotBlank()) {
                     Text(updateStatusMessage, color = TvColors.Accent, fontSize = 12.sp)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (canAutoRestartOverlay) {
+                                "Auto-Restart After Updates: Enabled"
+                            } else {
+                                "Auto-Restart After Updates: Needs Permission"
+                            },
+                            color = if (canAutoRestartOverlay) TvColors.Success else TvColors.TextPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (canAutoRestartOverlay) {
+                                "AtlasTV will automatically reopen as soon as an update finishes installing."
+                            } else {
+                                "Allow 'Display over other apps' for AtlasTV so Google TV lets it reopen automatically after updating."
+                            },
+                            color = TvColors.TextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    if (!canAutoRestartOverlay && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        TvSecondaryButton(
+                            text = "Enable Auto-Restart",
+                            onClick = {
+                                val pkgUri = Uri.parse("package:${settingsContext.packageName}")
+                                val overlayIntent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkgUri)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                val launched = runCatching {
+                                    settingsContext.startActivity(overlayIntent)
+                                    true
+                                }.getOrDefault(false)
+                                if (!launched) {
+                                    runCatching {
+                                        settingsContext.startActivity(
+                                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }

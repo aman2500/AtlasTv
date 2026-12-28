@@ -34,8 +34,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -58,6 +60,7 @@ enum class TvDestination(val label: String, val icon: ImageVector) {
     SETTINGS("Settings", Icons.Rounded.Settings)
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvAppShell(
     selected: TvDestination,
@@ -66,19 +69,23 @@ fun TvAppShell(
     contentFocusRequester: FocusRequester = remember { FocusRequester() },
     content: @Composable () -> Unit
 ) {
+    val destinations = TvDestination.entries
+    val itemRequesters = remember { destinations.associateWith { FocusRequester() } }
+
     Row(
         modifier = Modifier
             .fillMaxSize()
             .background(TvColors.Background)
     ) {
-        // Slim high-density left navigation rail — free D-pad traversal UP/DOWN/RIGHT/LEFT
+        // Slim high-density left navigation rail — D-pad UP/DOWN wraps around top <-> bottom
         Column(
             modifier = Modifier
                 .width(152.dp)
                 .fillMaxHeight()
                 .background(TvColors.Surface)
                 .border(BorderStroke(1.dp, TvColors.Border))
-                .padding(horizontal = 10.dp, vertical = 14.dp),
+                .padding(horizontal = 10.dp, vertical = 14.dp)
+                .focusGroup(),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Row(
@@ -110,9 +117,12 @@ fun TvAppShell(
 
             Spacer(Modifier.height(6.dp))
 
-            TvDestination.entries.forEach { dest ->
+            destinations.forEachIndexed { idx, dest ->
                 val isSelected = dest == selected
                 var itemFocused by remember { mutableStateOf(false) }
+                val ownRequester = itemRequesters.getValue(dest)
+                val upTarget = itemRequesters.getValue(destinations[(idx - 1 + destinations.size) % destinations.size])
+                val downTarget = itemRequesters.getValue(destinations[(idx + 1) % destinations.size])
                 Surface(
                     onClick = { onSelect(dest) },
                     shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
@@ -129,7 +139,13 @@ fun TvAppShell(
                     scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .focusRequester(ownRequester)
                         .then(if (isSelected) Modifier.focusRequester(sidebarSelectedFocusRequester) else Modifier)
+                        .focusProperties {
+                            up = upTarget
+                            down = downTarget
+                            left = FocusRequester.Cancel
+                        }
                         .onFocusChanged { itemFocused = it.isFocused || it.hasFocus }
                 ) {
                     Row(
