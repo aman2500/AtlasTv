@@ -1,0 +1,151 @@
+name: Publish AtlasTV Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.1.1). Defaults to v<versionName> from app/build.gradle.kts."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Clean Public APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag & verify Gradle versionName
+        id: ver
+        run: |
+          GRADLE_VER=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)"/\1/')
+          if [ -z "$GRADLE_VER" ]; then
+            echo "ERROR: Could not read versionName from app/build.gradle.kts"
+            exit 1
+          fi
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${{ github.event.inputs.tag }}" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="v${GRADLE_VER}"
+          fi
+          EXPECTED_TAG="v${GRADLE_VER}"
+          if [ "$TAG" != "$EXPECTED_TAG" ]; then
+            echo "ERROR: Tag '$TAG' does not match app/build.gradle.kts versionName '$GRADLE_VER' (expected '$EXPECTED_TAG')."
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$GRADLE_VER" >> "$GITHUB_OUTPUT"
+          echo "Building AtlasTV release $TAG"
+
+      - name: Run secret hygiene check
+        run: pwsh -NoProfile -File ./scripts/check-secrets.ps1
+
+      - name: Restore consistent Android TV signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ATLAS_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "ERROR: Repository secret ATLAS_DEBUG_KEYSTORE_B64 is not set."
+            echo "Set it to base64(~/.android/debug.keystore) so TVs update in-place without losing settings."
+            exit 1
+          fi
+          mkdir -p "$HOME/.android"
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+          ls -la "$HOME/.android/debug.keystore"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests & build clean public APK
+        run: |
+          chmod +x ./gradlew
+          ./gradlew testDebugUnitTest assembleDebug -PpublicRelease=true --no-daemon
+
+      - name: Verify clean public APK & prepare release artifact
+        id: apk
+        run: |
+          BC="app/build/generated/source/buildConfig/debug/com/tvapp/BuildConfig.java"
+          grep -q 'DEFAULT_TMDB_TOKEN = ""' "$BC" || {
+            echo "ERROR: DEFAULT_TMDB_TOKEN is not empty in public release APK!"
+            exit 1
+          }
+          SRC="app/build/outputs/apk/debug/app-debug.apk"
+          mkdir -p release-out
+          OUT="release-out/AtlasTV-${{ steps.ver.outputs.tag }}.apk"
+          cp "$SRC" "$OUT"
+          HEAD_HEX=$(head -c 2 "$OUT" | od -An -tx1 | tr -d ' \n')
+          if [ "$HEAD_HEX" != "504b" ]; then
+            echo "ERROR: Built APK does not start with ZIP/PK magic bytes ($HEAD_HEX)"
+            exit 1
+          fi
+          SHA=$(sha256sum "$OUT" | awk '{print $1}')
+          echo "path=$OUT" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+          ls -lh "$OUT"
+          echo "SHA-256: $SHA"
+
+      - name: Extract release notes from CHANGELOG.md (if present)
+        id: notes
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          NOTES_FILE="release-out/notes.md"
+          if [ -f CHANGELOG.md ]; then
+            awk -v tag="## $TAG" '
+              $0 == tag { found=1; next }
+              found && /^## / { exit }
+              found { print }
+            ' CHANGELOG.md > "$NOTES_FILE"
+          fi
+          if [ -s "$NOTES_FILE" ]; then
+            echo "has_file=true" >> "$GITHUB_OUTPUT"
+            echo "path=$NOTES_FILE" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_file=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          APK="${{ steps.apk.outputs.path }}"
+          SHA="${{ steps.apk.outputs.sha256 }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+            if [ "${{ steps.notes.outputs.has_file }}" = "true" ]; then
+              gh release edit "$TAG" --draft=false --latest --title "AtlasTV $TAG" --notes-file "${{ steps.notes.outputs.path }}"
+            else
+              gh release edit "$TAG" --draft=false --latest --title "AtlasTV $TAG"
+            fi
+          else
+            if [ "${{ steps.notes.outputs.has_file }}" = "true" ]; then
+              gh release create "$TAG" "$APK" \
+                --title "AtlasTV $TAG" \
+                --notes-file "${{ steps.notes.outputs.path }}" \
+                --latest
+            else
+              gh release create "$TAG" "$APK" \
+                --title "AtlasTV $TAG" \
+                --generate-notes \
+                --latest
+            fi
+          fi
+          echo "Published AtlasTV $TAG (SHA-256: $SHA)"
