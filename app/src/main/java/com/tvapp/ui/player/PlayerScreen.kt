@@ -224,8 +224,7 @@ fun PlayerScreen(
     // Debounced accelerating scrub state (unkeyed so Player.Listener & poll loop never hold stale MutableState)
     var pendingSeekTargetMs by remember { mutableStateOf<Long?>(null) }
     var scrubDeltaAccumMs by remember { mutableLongStateOf(0L) }
-    var consecutiveScrubTaps by remember { mutableIntStateOf(0) }
-    var lastScrubWallMs by remember { mutableLongStateOf(0L) }
+    var scrubState by remember { mutableStateOf(ScrubState()) }
     var scrubNoticeText by remember { mutableStateOf<String?>(null) }
     var liveWindowRecoveryCount by remember { mutableIntStateOf(0) }
 
@@ -272,8 +271,7 @@ fun PlayerScreen(
         bufferedAheadDisplayMs = 0L
         pendingSeekTargetMs = null
         scrubDeltaAccumMs = 0L
-        consecutiveScrubTaps = 0
-        lastScrubWallMs = 0L
+        scrubState = ScrubState()
     }
 
     val isFiniteRecorded = !request.isLive || (!isCurrentStreamDynamic && durationMs > 5_000L)
@@ -367,7 +365,18 @@ fun PlayerScreen(
         }
     }
 
-    fun queueScrub(direction: Int) {
+    fun commitPendingSeekNow() {
+        val target = pendingSeekTargetMs ?: return
+        val req = latestRequest
+        PlaybackDiagnostics.log("TvAppPlayer", "ScrubCommit type=${req.itemType} id=${req.itemId} targetMs=$target fromMs=${exoPlayer.currentPosition}")
+        exoPlayer.seekTo(target)
+        positionMs = target
+        pendingSeekTargetMs = null
+        scrubDeltaAccumMs = 0L
+        scrubState = scrubState.copy(lastStepMs = 10_000L)
+    }
+
+    fun queueScrub(direction: Int, repeatCount: Int = 0) {
         val liveDur = exoPlayer.duration.takeIf { it > 0L } ?: 0L
         val currentPos = exoPlayer.currentPosition.coerceAtLeast(0L)
         val finiteNow = !latestRequest.isLive || (!exoPlayer.isCurrentMediaItemDynamic && (liveDur > 5_000L || durationMs > 5_000L))
@@ -387,43 +396,40 @@ fun PlayerScreen(
             return
         }
 
-        val nowWall = System.currentTimeMillis()
-        if (nowWall - lastScrubWallMs <= 900L) {
-            consecutiveScrubTaps++
-        } else {
-            consecutiveScrubTaps = 1
-            scrubDeltaAccumMs = 0L
-        }
-        lastScrubWallMs = nowWall
-        val stepMs = when {
-            consecutiveScrubTaps <= 3 -> 10_000L
-            consecutiveScrubTaps <= 7 -> 30_000L
-            else -> 60_000L
-        }
-        val basePos = pendingSeekTargetMs ?: currentPos
-        val maxPos = if (!finiteNow) {
+        val knownDurationMs = if (!finiteNow) {
             liveDur
         } else {
-            exoPlayer.duration.takeIf { it > 0L } ?: durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+            exoPlayer.duration.takeIf { it > 0L } ?: durationMs.takeIf { it > 0L } ?: 0L
         }
-        val target = (basePos + direction * stepMs).coerceIn(0L, maxPos)
+        val nowWall = System.currentTimeMillis()
+        val prevPending = pendingSeekTargetMs
+        val stepResult = ScrubAccelerator.onScrubInput(
+            current = scrubState,
+            direction = direction,
+            repeatCount = repeatCount,
+            nowWallMs = nowWall,
+            durationMs = knownDurationMs
+        )
+        if (!stepResult.applied) return
+        scrubState = stepResult.nextState
+
+        val basePos = prevPending ?: currentPos
+        if (prevPending == null) {
+            scrubDeltaAccumMs = 0L
+        }
+        val maxPos = if (knownDurationMs > 0L) knownDurationMs else Long.MAX_VALUE
+        val target = (basePos + direction * stepResult.stepMs).coerceIn(0L, maxPos)
         scrubNoticeText = null
         pendingSeekTargetMs = target
-        scrubDeltaAccumMs += direction * stepMs
+        scrubDeltaAccumMs += (target - basePos)
         if (uiMode is PlayerUiMode.Hidden) uiMode = PlayerUiMode.TopOsd
     }
 
     // Commit debounced scrub as ONE single seekTo
     LaunchedEffect(pendingSeekTargetMs) {
-        val target = pendingSeekTargetMs ?: return@LaunchedEffect
-        delay(350L)
-        val req = latestRequest
-        PlaybackDiagnostics.log("TvAppPlayer", "ScrubCommit type=${req.itemType} id=${req.itemId} targetMs=$target fromMs=${exoPlayer.currentPosition}")
-        exoPlayer.seekTo(target)
-        positionMs = target
-        pendingSeekTargetMs = null
-        scrubDeltaAccumMs = 0L
-        consecutiveScrubTaps = 0
+        if (pendingSeekTargetMs == null) return@LaunchedEffect
+        delay(ScrubAccelerator.COMMIT_DEBOUNCE_MS)
+        commitPendingSeekNow()
     }
 
     LaunchedEffect(uiMode) {
@@ -1006,27 +1012,31 @@ fun PlayerScreen(
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                        queueScrub(+1)
+                        queueScrub(+1, keyEvent.nativeKeyEvent.repeatCount)
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                        queueScrub(-1)
+                        queueScrub(-1, keyEvent.nativeKeyEvent.repeatCount)
                         true
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
                         if (uiMode is PlayerUiMode.Hidden || !osdButtonsHaveFocus) {
-                            queueScrub(-1)
+                            queueScrub(-1, keyEvent.nativeKeyEvent.repeatCount)
                             true
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
                         if (uiMode is PlayerUiMode.Hidden || !osdButtonsHaveFocus) {
-                            queueScrub(+1)
+                            queueScrub(+1, keyEvent.nativeKeyEvent.repeatCount)
                             true
                         } else false
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                         when {
+                            pendingSeekTargetMs != null -> {
+                                commitPendingSeekNow()
+                                true
+                            }
                             uiMode is PlayerUiMode.Hidden -> {
                                 uiMode = PlayerUiMode.TopOsd
                                 true
@@ -1342,7 +1352,9 @@ fun PlayerScreen(
                     val pillText = when {
                         pendingSeekTargetMs != null && scrubDeltaAccumMs != 0L -> {
                             val sign = if (scrubDeltaAccumMs > 0) "⏩ +" else "⏪ -"
-                            "$sign${formatTime(abs(scrubDeltaAccumMs))}  →  ${formatTime(displayPosMs)}"
+                            val stepBadge = ScrubAccelerator.formatStepBadge(scrubState.lastStepMs)
+                            val suffix = if (stepBadge != null) "  •  $stepBadge" else ""
+                            "$sign${formatTime(abs(scrubDeltaAccumMs))}  →  ${formatTime(displayPosMs)}$suffix"
                         }
                         scrubNoticeText != null -> scrubNoticeText
                         else -> null
