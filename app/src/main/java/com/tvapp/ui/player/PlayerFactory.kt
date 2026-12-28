@@ -40,7 +40,8 @@ object PlayerFactory {
         streamHeadersProvider: () -> Map<String, String>,
         useVodDiskCache: Boolean,
         isLive: Boolean = !useVodDiskCache,
-        handleAudioFocus: Boolean = true
+        handleAudioFocus: Boolean = true,
+        audioSyncOffsetMsProvider: () -> Int = { 0 }
     ): ExoPlayer {
         val dynamicClient = httpClient.newBuilder()
             .addInterceptor { chain ->
@@ -83,13 +84,15 @@ object PlayerFactory {
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
             .setLoadErrorHandlingPolicy(IptvLoadErrorHandlingPolicy(loadableRetryCount(isLive)))
 
+        // Use USAGE_MEDIA + CONTENT_TYPE_UNKNOWN (matching Media3 AudioAttributes.DEFAULT & YouTube)
+        // so Android TV / MediaTek audio HALs don't add extra Cinema/Movie DSP buffer latency.
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .setContentType(C.AUDIO_CONTENT_TYPE_UNKNOWN)
             .build()
 
         return ExoPlayer.Builder(context)
-            .setRenderersFactory(SafeRenderersFactory(context))
+            .setRenderersFactory(SafeRenderersFactory(context, audioSyncOffsetMsProvider))
             .setLoadControl(loadControl)
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, handleAudioFocus)

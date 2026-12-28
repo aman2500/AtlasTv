@@ -12,6 +12,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
+import java.nio.ByteBuffer
 
 /**
  * Pure numeric helpers that sanitize bogus IPTV container metadata (e.g. 90 kHz MPEG clock
@@ -71,7 +72,8 @@ class SafeMediaCodecVideoRenderer(
     enableDecoderFallback: Boolean,
     eventHandler: Handler,
     eventListener: VideoRendererEventListener,
-    maxDroppedFramesToNotify: Int
+    maxDroppedFramesToNotify: Int,
+    private val audioSyncOffsetMsProvider: () -> Int = { 0 }
 ) : MediaCodecVideoRenderer(
     context,
     codecAdapterFactory,
@@ -82,6 +84,40 @@ class SafeMediaCodecVideoRenderer(
     eventListener,
     maxDroppedFramesToNotify
 ) {
+    override fun processOutputBuffer(
+        positionUs: Long,
+        elapsedRealtimeUs: Long,
+        codec: MediaCodecAdapter?,
+        buffer: ByteBuffer?,
+        bufferIndex: Int,
+        bufferFlags: Int,
+        sampleCount: Int,
+        bufferPresentationTimeUs: Long,
+        isDecodeOnlyBuffer: Boolean,
+        isLastBuffer: Boolean,
+        format: Format
+    ): Boolean {
+        val videoDelayUs = AudioSyncOffset.toVideoDelayUs(audioSyncOffsetMsProvider())
+        val adjustedPositionUs = if (videoDelayUs == 0L) {
+            positionUs
+        } else {
+            (positionUs - videoDelayUs).coerceAtLeast(0L)
+        }
+        return super.processOutputBuffer(
+            adjustedPositionUs,
+            elapsedRealtimeUs,
+            codec,
+            buffer,
+            bufferIndex,
+            bufferFlags,
+            sampleCount,
+            bufferPresentationTimeUs,
+            isDecodeOnlyBuffer,
+            isLastBuffer,
+            format
+        )
+    }
+
     override fun supportsFormat(
         mediaCodecSelector: MediaCodecSelector,
         format: Format
@@ -123,7 +159,10 @@ class SafeMediaCodecVideoRenderer(
 }
 
 @OptIn(UnstableApi::class)
-class SafeRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
+class SafeRenderersFactory(
+    context: Context,
+    private val audioSyncOffsetMsProvider: () -> Int = { 0 }
+) : DefaultRenderersFactory(context) {
     init {
         setEnableDecoderFallback(true)
     }
@@ -147,7 +186,8 @@ class SafeRenderersFactory(context: Context) : DefaultRenderersFactory(context) 
                 enableDecoderFallback,
                 eventHandler,
                 eventListener,
-                MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY
+                MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY,
+                audioSyncOffsetMsProvider
             )
         )
     }

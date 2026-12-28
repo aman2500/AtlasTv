@@ -167,14 +167,18 @@ fun PlayerScreen(
     val osdPrimaryFocusRequester = remember { FocusRequester() }
     val errorRetryFocusRequester = remember { FocusRequester() }
     val pinnedDrawerFirstRequester = remember { FocusRequester() }
+    val audioSyncEarlierRequester = remember { FocusRequester() }
     var pendingFocusOsdButtons by remember { mutableStateOf(false) }
+
+    val audioSyncStore = remember(context) { AudioSyncStore(context) }
+    var audioSyncOffsetMs by remember { mutableIntStateOf(audioSyncStore.getOffsetMs()) }
 
     val latestUiMode by rememberUpdatedState(uiMode)
 
-    // Register Back interceptor so Activity-level Back closes PinnedDrawer before exiting player
+    // Register Back interceptor so Activity-level Back closes PinnedDrawer/AudioSync before exiting player
     DisposableEffect(Unit) {
         onRegisterBackInterceptor {
-            if (latestUiMode is PlayerUiMode.PinnedDrawer) {
+            if (latestUiMode is PlayerUiMode.PinnedDrawer || latestUiMode is PlayerUiMode.AudioSync) {
                 uiMode = PlayerUiMode.TopOsd
                 true
             } else {
@@ -185,7 +189,7 @@ fun PlayerScreen(
     }
 
     BackHandler(enabled = true) {
-        if (uiMode is PlayerUiMode.PinnedDrawer) {
+        if (uiMode is PlayerUiMode.PinnedDrawer || uiMode is PlayerUiMode.AudioSync) {
             uiMode = PlayerUiMode.TopOsd
         } else {
             latestOnClose()
@@ -205,13 +209,16 @@ fun PlayerScreen(
         }
     }
 
-    // Never leave PinnedDrawer stuck active if the last channel is unpinned
+    // Never leave PinnedDrawer stuck active if the last channel is unpinned; focus AudioSync controls on open
     LaunchedEffect(uiMode, pinnedChannels.size) {
         if (uiMode is PlayerUiMode.PinnedDrawer && pinnedChannels.isEmpty()) {
             uiMode = PlayerUiMode.TopOsd
         } else if (uiMode is PlayerUiMode.PinnedDrawer && pinnedChannels.isNotEmpty()) {
             delay(40L)
             runCatching { pinnedDrawerFirstRequester.requestFocus() }
+        } else if (uiMode is PlayerUiMode.AudioSync) {
+            delay(40L)
+            runCatching { audioSyncEarlierRequester.requestFocus() }
         }
     }
 
@@ -309,7 +316,8 @@ fun PlayerScreen(
                     if (useMinimalHeadersRef.get()) PlayerFactory.minimalStreamHeaders(full) else full
                 },
                 useVodDiskCache = !request.isLive,
-                isLive = request.isLive
+                isLive = request.isLive,
+                audioSyncOffsetMsProvider = { AudioSyncStore.currentLiveOffsetMs() }
             ).apply {
                 playWhenReady = true
                 ActivePlayerRegistry.registerFullscreen(this)
@@ -364,10 +372,10 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(isFiniteRecorded) {
-        exoPlayer.setSeekParameters(
-            if (isFiniteRecorded) SeekParameters.CLOSEST_SYNC else SeekParameters.DEFAULT
-        )
+    // Use SeekParameters.DEFAULT (EXACT) so resumed HLS MPEG-TS streams align audio & video
+    // PTS cleanly instead of snapping video to a non-aligned keyframe.
+    LaunchedEffect(exoPlayer) {
+        exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
     }
 
     LaunchedEffect(scrubNoticeText) {
@@ -1048,7 +1056,7 @@ fun PlayerScreen(
                 // Global Back/Escape/B inside player
                 if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE || code == KeyEvent.KEYCODE_BUTTON_B) {
                     if (keyEvent.nativeKeyEvent.repeatCount == 0) {
-                        if (uiMode is PlayerUiMode.PinnedDrawer) {
+                        if (uiMode is PlayerUiMode.PinnedDrawer || uiMode is PlayerUiMode.AudioSync) {
                             uiMode = PlayerUiMode.TopOsd
                         } else {
                             latestOnClose()
@@ -1057,8 +1065,8 @@ fun PlayerScreen(
                     return@onPreviewKeyEvent true
                 }
 
-                // Error dialog & Pinned drawer: let D-pad navigate buttons/cards freely!
-                if (uiMode is PlayerUiMode.ErrorDialog || uiMode is PlayerUiMode.PinnedDrawer) {
+                // Error dialog, Pinned drawer & Audio Sync bar: let D-pad navigate buttons/cards freely!
+                if (uiMode is PlayerUiMode.ErrorDialog || uiMode is PlayerUiMode.PinnedDrawer || uiMode is PlayerUiMode.AudioSync) {
                     return@onPreviewKeyEvent false
                 }
 
@@ -1354,6 +1362,16 @@ fun PlayerScreen(
                             onClick = onTogglePin
                         )
                         TvSecondaryButton(
+                            text = "Sync: ${AudioSyncOffset.formatShort(audioSyncOffsetMs)}",
+                            onClick = {
+                                uiMode = if (uiMode is PlayerUiMode.AudioSync) {
+                                    PlayerUiMode.TopOsd
+                                } else {
+                                    PlayerUiMode.AudioSync
+                                }
+                            }
+                        )
+                        TvSecondaryButton(
                             text = "Aspect: ${resizeModes[resizeModeIndex].second}",
                             onClick = { resizeModeIndex = (resizeModeIndex + 1) % resizeModes.size }
                         )
@@ -1378,6 +1396,58 @@ fun PlayerScreen(
                     modifier = Modifier.fillMaxWidth().align(Alignment.BottomStart),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    if (uiMode is PlayerUiMode.AudioSync) {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.CenterHorizontally)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(TvColors.Surface.copy(alpha = 0.94f))
+                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Audio Sync: ${AudioSyncOffset.formatDescription(audioSyncOffsetMs)}",
+                                color = TvColors.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "If lips move before sound, tap Earlier (-50ms). Saved automatically for this TV.",
+                                color = TvColors.TextSecondary,
+                                fontSize = 11.5.sp
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TvPrimaryButton(
+                                    text = "Earlier (-50ms)",
+                                    modifier = Modifier.focusRequester(audioSyncEarlierRequester),
+                                    onClick = {
+                                        audioSyncOffsetMs = audioSyncStore.setOffsetMs(audioSyncOffsetMs - AudioSyncOffset.STEP_MS)
+                                        PlaybackDiagnostics.log("TvAppPlayer", "AudioSync updated offsetMs=$audioSyncOffsetMs")
+                                    }
+                                )
+                                TvSecondaryButton(
+                                    text = "Reset (0ms)",
+                                    onClick = {
+                                        audioSyncOffsetMs = audioSyncStore.setOffsetMs(0)
+                                        PlaybackDiagnostics.log("TvAppPlayer", "AudioSync updated offsetMs=$audioSyncOffsetMs")
+                                    }
+                                )
+                                TvSecondaryButton(
+                                    text = "Later (+50ms)",
+                                    onClick = {
+                                        audioSyncOffsetMs = audioSyncStore.setOffsetMs(audioSyncOffsetMs + AudioSyncOffset.STEP_MS)
+                                        PlaybackDiagnostics.log("TvAppPlayer", "AudioSync updated offsetMs=$audioSyncOffsetMs")
+                                    }
+                                )
+                                TvSecondaryButton(
+                                    text = "Done",
+                                    onClick = { uiMode = PlayerUiMode.TopOsd }
+                                )
+                            }
+                        }
+                    }
+
                     if (uiMode is PlayerUiMode.PinnedDrawer && pinnedChannels.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(

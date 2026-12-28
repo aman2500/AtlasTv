@@ -71,6 +71,7 @@ class AppContainer(context: Context) {
 
     val apiClient = StalkerApiClient(sessionManager)
     val tmdbTokenStore = TmdbTokenStore(context)
+    val audioSyncStore = com.tvapp.ui.player.AudioSyncStore(context)
     val tmdbClient = TmdbClient(
         httpClient = apiHttpClient,
         tokenProvider = { tmdbTokenStore.getEffectiveToken() }

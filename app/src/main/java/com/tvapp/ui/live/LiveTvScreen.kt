@@ -760,7 +760,8 @@ fun ChannelPreviewInspector(
                     streamHeadersProvider = streamHeadersProvider,
                     useVodDiskCache = false,
                     isLive = true,
-                    handleAudioFocus = false
+                    handleAudioFocus = false,
+                    audioSyncOffsetMsProvider = { com.tvapp.ui.player.AudioSyncStore.currentLiveOffsetMs() }
                 ).apply {
                     volume = if (isMuted) 0f else 1f
                     addListener(playerListener)

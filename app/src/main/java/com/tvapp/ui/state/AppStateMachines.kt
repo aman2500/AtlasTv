@@ -57,6 +57,7 @@ sealed interface PlayerUiMode {
     data object Hidden : PlayerUiMode
     data object TopOsd : PlayerUiMode
     data object PinnedDrawer : PlayerUiMode
+    data object AudioSync : PlayerUiMode
     data object ErrorDialog : PlayerUiMode
 }
 
